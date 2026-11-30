@@ -18,6 +18,9 @@ import org.mockito.Mockito;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import io.micronaut.http.HttpResponse;
+import org.junit.jupiter.api.BeforeEach;
+import java.util.Arrays;
 
 @MicronautTest
 class MatchControllerTest {
@@ -38,6 +41,11 @@ class MatchControllerTest {
     @MockBean(RosterServiceClient.class)
     RosterServiceClient mockRosterServiceClient() {
         return Mockito.mock(RosterServiceClient.class);
+    }
+
+    @BeforeEach
+    void resetMocks() {
+        Mockito.reset(rankCalculatorClient, rosterServiceClient);
     }
 
     @Test
@@ -189,5 +197,100 @@ class MatchControllerTest {
 
         assertEquals(HttpStatus.OK, res.getStatus());
         assertNotNull(res.body());
+    }
+
+    @Test
+    @DisplayName("GIVEN roster not found (404) WHEN match submitted THEN 400 Bad Request with ROSTER_NOT_FOUND")
+    void testMatchSubmissionRosterNotFoundReturns400() {
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+                .thenThrow(new HttpClientResponseException("Not Found", HttpResponse.notFound()));
+
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-999", "p-001", "Ascent", true, 5, 22, 12, 5, 310,
+                false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        var error = ex.getResponse().getBody(MatchController.ErrorDto.class).orElseThrow();
+        assertEquals("ROSTER_NOT_FOUND", error.code());
+    }
+
+    @Test
+    @DisplayName("GIVEN non-Bearer auth header WHEN match submitted THEN 401 Unauthorized")
+    void testMatchSubmissionWithInvalidAuthSchemeReturns401() {
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-101", "p-001", "Ascent", true, 5, 22, 12, 5, 310,
+                false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Basic dXNlcjpwYXNz");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
+        var error = ex.getResponse().getBody(MatchController.ErrorDto.class).orElseThrow();
+        assertEquals("MISSING_TOKEN", error.code());
+    }
+
+    @Test
+    @DisplayName("GIVEN negative kills WHEN match submitted THEN 400 Bad Request with INVALID_STATS")
+    void testMatchSubmissionNegativeStatsReturns400() {
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-101", "p-001", "Ascent", true, 5, -3, 12, 5, 310,
+                false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        var error = ex.getResponse().getBody(MatchController.ErrorDto.class).orElseThrow();
+        assertEquals("INVALID_STATS", error.code());
+        Mockito.verifyNoInteractions(rosterServiceClient, rankCalculatorClient);
+    }
+
+    @Test
+    @DisplayName("GIVEN blank mapName WHEN match submitted THEN 400 Bad Request with INVALID_MAP_NAME")
+    void testMatchSubmissionBlankMapReturns400() {
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-101", "p-001", "   ", true, 5, 10, 8, 4, 210,
+                false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        var error = ex.getResponse().getBody(MatchController.ErrorDto.class).orElseThrow();
+        assertEquals("INVALID_MAP_NAME", error.code());
+        Mockito.verifyNoInteractions(rosterServiceClient, rankCalculatorClient);
+    }
+
+    @Test
+    @DisplayName("GIVEN match submitted for player WHEN history requested THEN contains persisted match")
+    void testSubmittedMatchAppearsInHistory() {
+        Mockito.when(rankCalculatorClient.calculateRating(any()))
+                .thenReturn(new RankCalculatorClient.RankCalculationResponse(18, "MAINTAINED"));
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+                .thenReturn(new RosterServiceClient.RosterResponse("r-202", "p-history-1", "Bind", "LOCKED", null, null));
+
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-202", "p-history-1", "Bind", false, -3, 14, 16, 4, 195,
+                false);
+        var submitReq = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var submitRes = client.toBlocking().exchange(submitReq, MatchController.MatchSubmissionResponse.class);
+
+        String createdMatchId = submitRes.body().matchId();
+
+        var historyRes = client.toBlocking().exchange(
+                HttpRequest.GET("/api/v1/matches/history/p-history-1"),
+                MatchController.MatchHistoryItemDto[].class
+        );
+
+        assertEquals(HttpStatus.OK, historyRes.getStatus());
+        assertNotNull(historyRes.body());
+        assertTrue(Arrays.stream(historyRes.body())
+                .anyMatch(item -> createdMatchId.equals(item.matchId())
+                        && "Bind".equals(item.mapName())
+                        && "LOSS".equals(item.result())
+                        && item.deltaRR() == 18));
     }
 }
