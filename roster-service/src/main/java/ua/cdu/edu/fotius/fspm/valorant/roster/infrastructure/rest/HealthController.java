@@ -1,0 +1,39 @@
+package ua.cdu.edu.fotius.fspm.valorant.roster.infrastructure.rest;
+
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Get;
+import io.micronaut.serde.annotation.Serdeable;
+import jakarta.inject.Inject;
+import org.jdbi.v3.core.Jdbi;
+
+@Controller("/api/v1")
+public class HealthController {
+
+    private final Jdbi jdbi;
+
+    @Inject
+    public HealthController(Jdbi jdbi) {
+        this.jdbi = jdbi;
+    }
+
+    @Serdeable
+    public record HealthResponse(String status, String service, String database) {}
+
+    @Get("/health")
+    public HttpResponse<HealthResponse> health() {
+        try {
+            Integer result = jdbi.withHandle(h ->
+                    h.createQuery("SELECT 1").mapTo(Integer.class).one());
+            if (Integer.valueOf(1).equals(result)) {
+                return HttpResponse.ok(new HealthResponse("UP", "roster-service", "UP"));
+            }
+            return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new HealthResponse("DOWN", "roster-service", "DOWN"));
+        } catch (Exception e) {
+            return HttpResponse.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new HealthResponse("DOWN", "roster-service", "DOWN"));
+        }
+    }
+}

@@ -542,4 +542,14 @@ class RosterControllerTest {
             assertStandardErrorDto(ex, HttpStatus.CONFLICT, "ROSTER_NOT_IN_DRAFT");
         }
     }
+
+    @Test
+    @DisplayName("WHEN calling GET /api/v1/health without token THEN 200 OK with database UP")
+    void testHealthEndpointReturns200() {
+        var req = HttpRequest.GET("/api/v1/health");
+        var res = client.toBlocking().exchange(req, String.class);
+        assertEquals(HttpStatus.OK, res.getStatus());
+        assertTrue(res.body().contains("\"status\":\"UP\""));
+        assertTrue(res.body().contains("\"database\":\"UP\""));
+    }
 }
